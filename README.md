@@ -23,7 +23,7 @@ feed it Python source. On Windows, append `.exe` to the checker path.
 
 ```sh
 cargo build -p ruffp_plugin --example no_assert
-echo "assert ready" | ruffp check --plugin ./target/debug/examples/no_assert -
+echo "assert False" | ruffp check --plugin ./target/debug/examples/no_assert -
 ```
 
 The example reports `DEMO001` on the assertion. Read the

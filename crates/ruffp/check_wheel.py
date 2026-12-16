@@ -39,5 +39,5 @@ with tempfile.TemporaryDirectory() as directory:
     assert result.returncode == 1 and json.loads(result.stdout)[0]["code"] == "F401", (
         result
     )
-    if len(sys.argv) > 1:
-        subprocess.run([sys.executable, sys.argv[1], command], check=True)
+    plugin_checks = Path(__file__).with_name("check_plugins.py")
+    subprocess.run([sys.executable, plugin_checks, command], check=True)
