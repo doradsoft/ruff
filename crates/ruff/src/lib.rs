@@ -29,6 +29,7 @@ pub mod args;
 mod cache;
 mod commands;
 mod diagnostics;
+mod plugins;
 mod printer;
 pub mod resolve;
 mod stdin;

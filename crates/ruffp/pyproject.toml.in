@@ -1,0 +1,21 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ruffp"
+version = "0.0.0"
+description = "Ruff with opt-in Rust checker plugins, an independent fork"
+maintainers = [{ name = "DoradSoft" }]
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+requires-python = ">=3.8"
+
+[project.urls]
+Repository = "https://github.com/doradsoft/ruff"
+Issues = "https://github.com/doradsoft/ruff/issues"
+
+[tool.maturin]
+bindings = "bin"
+strip = true

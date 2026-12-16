@@ -1,0 +1,29 @@
+[package]
+name = "ruffp"
+version = "0.1.0"
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+publish = false
+
+# Build the same entry point under a separate name so both tools can coexist.
+[[bin]]
+name = "ruffp"
+path = "../ruff/src/main.rs"
+
+[dependencies]
+ruff = { workspace = true }
+ruff_command_line = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+colored = { workspace = true }
+wild = { workspace = true }
+
+[target.'cfg(all(not(target_os = "windows"), not(target_os = "openbsd"), not(target_os = "aix"), not(target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "powerpc64", target_arch = "riscv64")))'.dependencies]
+tikv-jemallocator = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+mimalloc = { workspace = true }
+
+[lints]
+workspace = true

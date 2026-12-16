@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::io::Write;
 use std::ops::{Add, AddAssign};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use colored::Colorize;
@@ -383,7 +383,14 @@ pub(crate) fn lint_path(
             (result, transformed, fixed)
         };
 
-    let diagnostics = result.diagnostics;
+    let mut diagnostics = result.diagnostics;
+    crate::plugins::check(
+        &overrides.plugins,
+        path,
+        transformed.source_code(),
+        source_type,
+        &mut diagnostics,
+    )?;
 
     if let Some((cache, relative_path, key)) = caching {
         // `FixMode::Apply` and `FixMode::Diff` rely on side-effects (writing to disk,
@@ -414,8 +421,10 @@ pub(crate) fn lint_path(
 }
 
 /// Generate `Diagnostic`s from source code content derived from stdin.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn lint_stdin(
     path: Option<&Path>,
+    plugins: &[PathBuf],
     source_type: SourceType,
     contents: String,
     settings: &LinterSettings,
@@ -571,6 +580,15 @@ pub(crate) fn lint_stdin(
             let fixed = FixTable::default();
             (result, transformed, fixed)
         };
+
+    let mut diagnostics = diagnostics;
+    crate::plugins::check(
+        plugins,
+        path.unwrap_or_else(|| Path::new("-")),
+        transformed.source_code(),
+        py_source_type,
+        &mut diagnostics,
+    )?;
 
     let notebook_indexes = if let SourceKind::IpyNotebook(notebook) = transformed {
         FxHashMap::from_iter([(

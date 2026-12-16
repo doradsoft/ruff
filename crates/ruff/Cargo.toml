@@ -38,6 +38,7 @@ ruff_server = { workspace = true }
 ruff_source_file = { workspace = true }
 ruff_text_size = { workspace = true }
 ruff_workspace = { workspace = true }
+ruffp_plugin = { path = "../ruffp_plugin" }
 
 anyhow = { workspace = true }
 rkyv = { workspace = true }

@@ -106,7 +106,7 @@ pub(crate) fn check(
                     .unwrap_or_else(|| path.parent().unwrap_or(path));
                 let cache = caches.get(cache_root);
 
-                lint_path(
+                let linted = lint_path(
                     path,
                     package,
                     &package_roots,
@@ -116,8 +116,14 @@ pub(crate) fn check(
                     noqa,
                     fix_mode,
                     unsafe_fixes,
-                )
-                .map_err(|e| {
+                );
+                // A broken plugin must fail the command even when E902 is disabled.
+                if let Err(error) = &linted
+                    && error.is::<crate::plugins::PluginError>()
+                {
+                    return Some(linted);
+                }
+                linted.map_err(|e| {
                     (Some(path.to_path_buf()), {
                         let mut error = e.to_string();
                         for cause in e.chain() {
@@ -138,7 +144,7 @@ pub(crate) fn check(
             )),
         };
 
-        Some(result.unwrap_or_else(|(path, message)| {
+        Some(Ok(result.unwrap_or_else(|(path, message)| {
             if let Some(path) = &path {
                 let settings = resolver.resolve(path);
                 if settings.linter.rules.enabled(Rule::IOError) {
@@ -162,22 +168,22 @@ pub(crate) fn check(
                 warn!("{} {message}", "Encountered error:".bold());
                 Diagnostics::default()
             }
-        }))
+        })))
     });
 
     // Aggregate the diagnostics of all checked files and count the checked files.
     // This can't be a regular for loop because we use `par_iter`.
     let (mut all_diagnostics, checked_files) = diagnostics_per_file
-        .fold(
+        .try_fold(
             || (Diagnostics::default(), 0u64),
             |(all_diagnostics, checked_files), file_diagnostics| {
-                (all_diagnostics + file_diagnostics, checked_files + 1)
+                Ok::<_, anyhow::Error>((all_diagnostics + file_diagnostics?, checked_files + 1))
             },
         )
-        .reduce(
+        .try_reduce(
             || (Diagnostics::default(), 0u64),
-            |a, b| (a.0 + b.0, a.1 + b.1),
-        );
+            |a, b| Ok((a.0 + b.0, a.1 + b.1)),
+        )?;
 
     let context = RenderContext::new(&all_diagnostics.notebook_indexes);
     all_diagnostics.inner.sort_by(|a, b| {

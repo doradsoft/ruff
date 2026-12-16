@@ -669,6 +669,9 @@ Arguments:
               [default: .]
 
 Options:
+      --plugin <PATH>
+          Run a trusted checker executable on each Python file. Repeat to run
+          multiple checkers
       --fix
           Apply fixes to resolve lint violations. Use `--no-fix` to disable or
           `--unsafe-fixes` to include unsafe fixes
