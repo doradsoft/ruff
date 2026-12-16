@@ -14,6 +14,10 @@ if [[ $(printf '%s\n' "$release" "$current" | sort -V | tail -1) != "$release" ]
     exit 1
 fi
 
+# Most days only the checked-out version is needed. Fetch history for a real merge.
+if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+    git fetch --no-tags --unshallow origin HEAD
+fi
 git fetch --no-tags https://github.com/astral-sh/ruff.git "refs/tags/$release"
 upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
 git show "$upstream:pyproject.toml" | python -c '
@@ -27,8 +31,8 @@ if tomllib.load(sys.stdin.buffer)["project"]["version"] != sys.argv[1]:
 git -c merge.directoryRenames=false merge --no-ff --no-commit "$upstream" || git rev-parse --verify MERGE_HEAD
 git restore --source=HEAD --staged --worktree -- .github/workflows
 git rm -rfq --ignore-unmatch .github/upstream-workflows
+git diff --name-only --diff-filter=U --exit-code
 git read-tree --prefix=.github/upstream-workflows/ -u "$upstream:.github/workflows"
 git diff --exit-code HEAD -- .github/workflows
-git diff --name-only --diff-filter=U --exit-code
 git commit -m "Merge Ruff $release into ruffp"
 test "$(git rev-parse HEAD^2)" = "$upstream"
