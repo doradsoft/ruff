@@ -15,6 +15,10 @@ jobs:
 
   wheels:
     if: github.repository == 'doradsoft/ruff' && github.ref == 'refs/heads/main'
+    # Queue successive releases before requesting a scarce hosted runner.
+    concurrency:
+      group: ruffp-wheel-${{ matrix.os }}
+      queue: max
     strategy:
       fail-fast: false
       matrix:
