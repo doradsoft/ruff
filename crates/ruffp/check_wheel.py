@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory() as directory:
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     command = scripts / ("ruffp.exe" if os.name == "nt" else "ruffp")
     subprocess.run([python, "-m", "pip", "install", "--no-index", wheel], check=True)
+    if sys.platform == "darwin":
+        assert "universal2" in wheel.name
+        subprocess.run(["lipo", command, "-verify_arch", "x86_64", "arm64"], check=True)
     subprocess.run([command, "--version"], check=True)
     help_text = subprocess.check_output([command, "check", "--help"], text=True)
     assert "--plugin" in help_text
