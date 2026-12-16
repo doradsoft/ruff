@@ -65,9 +65,10 @@ impl Renderer for ConciseRenderer<'_> {
                 write!(f, "{sep} ")?;
             }
 
-            let use_name = self.config.preview && !self.config.prefer_rule_codes;
             if self.config.hide_severity {
-                if !use_name && let Some(code) = diag.secondary_code() {
+                if !self.config.use_rule_name(diag)
+                    && let Some(code) = diag.secondary_code()
+                {
                     write!(
                         f,
                         "{code} ",
@@ -98,11 +99,7 @@ impl Renderer for ConciseRenderer<'_> {
                     Severity::Error => ("error", stylesheet.error),
                     Severity::Fatal => ("fatal", stylesheet.error),
                 };
-                let id = if use_name {
-                    diag.id().as_str()
-                } else {
-                    diag.secondary_code_or_id()
-                };
+                let id = self.config.rule_label(diag);
                 write!(
                     f,
                     "{severity}[{id}] ",

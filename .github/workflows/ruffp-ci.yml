@@ -32,7 +32,7 @@ jobs:
           shared-key: ruffp-tests
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.candidate }}
       - name: Run the Ruff CLI and linter suites
-        run: cargo test --locked -p ruff -p ruff_linter -p ruffp -p ruffp_plugin
+        run: cargo test --locked -p ruff -p ruff_db -p ruff_linter -p ruffp -p ruffp_plugin
       - name: Build the example and a test wheel
         run: |
           cargo build --locked -p ruffp_plugin --example no_assert

@@ -92,11 +92,7 @@ impl<'a> JunitRenderer<'a> {
                     start_location: location,
                 } in diagnostics
                 {
-                    let code = if self.config.preview && !self.config.prefer_rule_codes {
-                        diagnostic.id().as_str()
-                    } else {
-                        diagnostic.secondary_code_or_id()
-                    };
+                    let code = self.config.rule_label(diagnostic);
                     let name = format!("org.{}.{code}", self.config.program);
                     write_failure_case(
                         writer,

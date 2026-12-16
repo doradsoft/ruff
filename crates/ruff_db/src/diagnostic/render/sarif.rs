@@ -203,9 +203,7 @@ impl Serialize for RuleCode<'_> {
 impl<'a> RuleCode<'a> {
     fn from_diagnostic(code: &'a Diagnostic, config: &'a DisplayDiagnosticConfig) -> Self {
         match code.secondary_code() {
-            Some(diagnostic) if !config.preview || config.prefer_rule_codes => {
-                Self::SecondaryCode(diagnostic)
-            }
+            Some(diagnostic) if !config.use_rule_name(code) => Self::SecondaryCode(diagnostic),
             _ => Self::LintId(code.id().as_str()),
         }
     }

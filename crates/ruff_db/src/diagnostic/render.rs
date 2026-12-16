@@ -190,7 +190,7 @@ impl<'a> ResolvedDiagnostic<'a> {
             })
             .collect();
 
-        let use_code = !config.preview || config.prefer_rule_codes;
+        let use_code = !config.use_rule_name(diag);
         let id = if use_code && let Some(code) = diag.secondary_code() {
             code.to_string()
         } else if config.hide_severity {

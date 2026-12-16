@@ -28,12 +28,7 @@ impl Renderer for GithubRenderer<'_> {
                 Severity::Warning => "warning",
                 Severity::Error | Severity::Fatal => "error",
             };
-            let use_name = self.config.preview && !self.config.prefer_rule_codes;
-            let code = if use_name {
-                diagnostic.id().as_str()
-            } else {
-                diagnostic.secondary_code_or_id()
-            };
+            let code = self.config.rule_label(diagnostic);
             write!(
                 f,
                 "::{severity} title={program} ({code})",
@@ -94,7 +89,9 @@ impl Renderer for GithubRenderer<'_> {
                 write!(f, "::")?;
             }
 
-            if !use_name && let Some(code) = diagnostic.secondary_code() {
+            if !self.config.use_rule_name(diagnostic)
+                && let Some(code) = diagnostic.secondary_code()
+            {
                 write!(f, "{}", escape_message(code))?;
             } else {
                 write!(f, "{}:", escape_message(diagnostic.id()))?;

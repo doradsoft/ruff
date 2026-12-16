@@ -19,9 +19,16 @@ if os.name == "nt":
     example = example.with_suffix(".exe")
 
 
-def check(*args, source=None, status=1):
+def check(*args, source=None, status=1, output="json"):
     result = subprocess.run(
-        [binary, "check", "--isolated", "--select=F", "--output-format=json", *args],
+        [
+            binary,
+            "check",
+            "--isolated",
+            "--select=F",
+            f"--output-format={output}",
+            *args,
+        ],
         input=source,
         check=False,
         encoding="utf-8",
@@ -29,7 +36,9 @@ def check(*args, source=None, status=1):
         timeout=30,
     )
     assert result.returncode == status, result
-    return json.loads(result.stdout) if status != 2 else result.stderr
+    if status == 2:
+        return result.stderr
+    return json.loads(result.stdout) if output == "json" else result.stdout
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -47,6 +56,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert check(*plugin, "-", source="# assert False\n", status=0) == []
     findings = check(*plugin, "-", source="import os\nassert False\n")
     assert [item["code"] for item in findings] == ["F401", "DEMO001"]
+    for output in (
+        "full",
+        "concise",
+        "grouped",
+        "github",
+        "gitlab",
+        "junit",
+        "pylint",
+        "rdjson",
+        "sarif",
+        "azure",
+        "json-lines",
+    ):
+        report = check(
+            *plugin, "--preview", "-", source="import os\nassert False\n", output=output
+        )
+        assert "DEMO001" in report and "unused-import" in report, (output, report)
     sample.write_text("import os\nassert False\n", "utf-8")
     (fixed,) = check(*plugin, "--fix", sample)
     assert sample.read_text("utf-8") == "assert False\n"

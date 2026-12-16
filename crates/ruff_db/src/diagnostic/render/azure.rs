@@ -50,11 +50,7 @@ impl Renderer for AzureRenderer<'_> {
                     )?;
                 }
             }
-            let code = if self.config.preview && !self.config.prefer_rule_codes {
-                diag.id().as_str()
-            } else {
-                diag.secondary_code_or_id()
-            };
+            let code = self.config.rule_label(diag);
             writeln!(
                 f,
                 "code={};]{}",

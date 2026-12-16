@@ -53,11 +53,8 @@ pub(crate) fn check(
             let file =
                 file.get_or_insert_with(|| SourceFileBuilder::new(name.as_ref(), source).finish());
             let range = TextRange::new(finding.start.into(), finding.end.into());
-            let mut diagnostic = Diagnostic::new(
-                DiagnosticId::lint("plugin"),
-                Severity::Error,
-                finding.message,
-            );
+            let mut diagnostic =
+                Diagnostic::new(DiagnosticId::PLUGIN, Severity::Error, finding.message);
             diagnostic.set_secondary_code(SecondaryCode::new(finding.code));
             diagnostic.annotate(Annotation::primary(
                 Span::from(file.clone()).with_range(range),

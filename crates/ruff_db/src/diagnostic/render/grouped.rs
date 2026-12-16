@@ -64,14 +64,13 @@ impl Renderer for GroupedRenderer<'_> {
                             .primary_span_ref()
                             .and_then(|span| self.resolver.notebook_index(span.file()))
                             .as_ref(),
+                        use_name: self.config.use_rule_name(&message),
                         message,
                         stylesheet: &stylesheet,
                         show_fix_status: self.config.show_fix_status,
                         applicability: self.config.fix_applicability,
                         row_length,
                         column_length,
-                        preview: self.config.preview,
-                        prefer_rule_codes: self.config.prefer_rule_codes,
                     }
                 )?;
             }
@@ -135,8 +134,7 @@ struct DisplayGroupedMessage<'a> {
     row_length: NonZeroUsize,
     column_length: NonZeroUsize,
     notebook_index: Option<&'a NotebookIndex>,
-    preview: bool,
-    prefer_rule_codes: bool,
+    use_name: bool,
 }
 
 impl Display for DisplayGroupedMessage<'_> {
@@ -191,8 +189,7 @@ impl Display for DisplayGroupedMessage<'_> {
                 stylesheet: self.stylesheet,
                 show_fix_status: self.show_fix_status,
                 applicability: self.applicability,
-                preview: self.preview,
-                prefer_rule_codes: self.prefer_rule_codes,
+                use_name: self.use_name,
             },
         )?;
 
@@ -205,19 +202,17 @@ pub(super) struct RuleCodeAndBody<'a> {
     stylesheet: &'a DiagnosticStylesheet,
     show_fix_status: bool,
     applicability: Applicability,
-    preview: bool,
-    prefer_rule_codes: bool,
+    use_name: bool,
 }
 
 impl Display for RuleCodeAndBody<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let use_name = self.preview && !self.prefer_rule_codes;
         if self.show_fix_status
             && let Some(fix) = self.message.fix()
         {
             // Do not display an indicator for inapplicable fixes
             if fix.applies(self.applicability) {
-                let code = if use_name {
+                let code = if self.use_name {
                     self.message.id().as_str()
                 } else {
                     self.message.secondary_code_or_id()
@@ -232,7 +227,9 @@ impl Display for RuleCodeAndBody<'_> {
             }
         }
 
-        if !use_name && let Some(code) = self.message.secondary_code() {
+        if !self.use_name
+            && let Some(code) = self.message.secondary_code()
+        {
             write!(
                 f,
                 "{code} {body}",
