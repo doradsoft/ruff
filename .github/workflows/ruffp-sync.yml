@@ -1,0 +1,74 @@
+name: Sync released Ruff
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: ruffp-sync
+
+jobs:
+  prepare:
+    if: github.repository == 'doradsoft/ruff' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.merge.outputs.candidate }}
+      branch: ${{ steps.merge.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api repos/astral-sh/ruff/releases/latest --jq .tag_name)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          bash scripts/ruffp-merge.sh "$release"
+          candidate=$(git rev-parse HEAD)
+          if [[ "$candidate" != "$GITHUB_SHA" ]]; then
+            branch="sync/ruff-$release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            gh auth setup-git
+            git push origin "HEAD:refs/heads/$branch"
+            echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          fi
+
+  tests:
+    needs: prepare
+    if: needs.prepare.outputs.candidate != ''
+    uses: $/.github/workflows/ruffp-ci.yml
+    with:
+      candidate: ${{ needs.prepare.outputs.candidate }}
+
+  promote:
+    needs: [prepare, tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fast-forward main to the tested merge and start publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$GITHUB_SHA"
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          test "$(git rev-parse "origin/$BRANCH")" = "$(git rev-parse HEAD)"
+          gh auth setup-git
+          git push --atomic origin HEAD:refs/heads/main ":refs/heads/$BRANCH"
+          # Pushes authenticated with GITHUB_TOKEN do not trigger push workflows.
+          gh workflow run ruffp-publish.yml --ref main

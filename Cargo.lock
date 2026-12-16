@@ -2958,6 +2958,7 @@ dependencies = [
  "ruff_source_file",
  "ruff_text_size",
  "ruff_workspace",
+ "ruffp_plugin",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -3708,6 +3709,31 @@ dependencies = [
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
  "unicode-normalization",
+]
+
+[[package]]
+name = "ruffp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "colored",
+ "mimalloc",
+ "ruff",
+ "ruff_command_line",
+ "tikv-jemallocator",
+ "wild",
+]
+
+[[package]]
+name = "ruffp_plugin"
+version = "0.1.0"
+dependencies = [
+ "ruff_python_ast",
+ "ruff_python_parser",
+ "ruff_text_size",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -280,15 +280,15 @@ impl Printer {
         let statistics: Vec<ExpandedStatistics> = diagnostics
             .inner
             .iter()
-            .sorted_by_key(|diagnostic| diagnostic.name())
+            .sorted_by_key(|diagnostic| (diagnostic.name(), diagnostic.secondary_code()))
             .fold(vec![], |mut acc: Vec<DiagnosticGroup>, diagnostic| {
                 let is_fixable = diagnostic
                     .fix()
                     .is_some_and(|fix| fix.applies(required_applicability));
                 let code = diagnostic.secondary_code();
 
-                if let Some((_prev_code, prev_message, count, fixable_count)) = acc.last_mut() {
-                    if prev_message.name() == diagnostic.name() {
+                if let Some((prev_code, prev_message, count, fixable_count)) = acc.last_mut() {
+                    if prev_message.name() == diagnostic.name() && *prev_code == code {
                         *count += 1;
                         if is_fixable {
                             *fixable_count += 1;

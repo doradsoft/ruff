@@ -1,0 +1,18 @@
+[package]
+name = "ruffp_plugin"
+version = "0.1.0"
+description = "Rust checker API for ruffp"
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+publish = false
+
+[dependencies]
+ruff_python_ast = { workspace = true, features = ["serde"] }
+ruff_python_parser = { workspace = true }
+ruff_text_size = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

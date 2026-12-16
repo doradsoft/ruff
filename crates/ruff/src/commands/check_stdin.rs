@@ -71,6 +71,7 @@ pub(crate) fn check_stdin(
     };
     let mut diagnostics = lint_stdin(
         filename,
+        &overrides.plugins,
         source_type,
         stdin,
         linter,

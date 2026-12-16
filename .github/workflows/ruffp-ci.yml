@@ -1,0 +1,43 @@
+name: ruffp CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_INCREMENTAL: "0"
+      INSTA_UPDATE: "no"
+      INSTA_WORKSPACE_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate || github.sha }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ruffp-tests
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.candidate }}
+      - name: Run the Ruff CLI and linter suites
+        run: cargo test --locked -p ruff -p ruff_linter -p ruffp -p ruffp_plugin
+      - name: Build the example and a test wheel
+        run: |
+          cargo build --locked -p ruffp_plugin --example no_assert
+          python crates/ruffp/prepare.py 0
+          python -m pip install maturin==1.16.0
+          maturin build --locked --manifest-path crates/ruffp/Cargo.toml --out dist
+      - name: Exercise the installed command and external plugins
+        run: python crates/ruffp/check_wheel.py crates/ruffp/check_plugins.py

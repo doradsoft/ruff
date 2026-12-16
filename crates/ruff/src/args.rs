@@ -222,6 +222,10 @@ pub struct CheckCommand {
     /// List of files or directories to check.
     #[clap(help = "List of files or directories to check, or `-` to read from stdin [default: .]")]
     files: Vec<PathBuf>,
+    /// Run a trusted checker executable on each Python file. Repeat to run multiple checkers.
+    #[arg(long = "plugin", value_name = "PATH", value_parser = crate::plugins::executable,
+          conflicts_with_all = ["add_noqa", "add_ignore"])]
+    plugins: Vec<PathBuf>,
     /// Apply fixes to resolve lint violations.
     /// Use `--no-fix` to disable or `--unsafe-fixes` to include unsafe fixes.
     #[arg(long, overrides_with("no_fix"))]
@@ -698,6 +702,8 @@ impl From<&LogLevelArgs> for LogLevel {
 /// Configuration-related arguments passed via the CLI.
 #[derive(Default)]
 pub struct ConfigArguments {
+    /// Only explicit CLI arguments can authorize running a checker.
+    pub(crate) plugins: Vec<PathBuf>,
     /// Whether the user specified --isolated on the command line
     pub(crate) isolated: bool,
     /// The logging level to be used, derived from command-line arguments passed
@@ -789,6 +795,7 @@ You cannot specify more than one configuration file on the command line.
             }
         }
         Ok(Self {
+            plugins: Vec::new(),
             isolated,
             log_level,
             config_file,
@@ -820,7 +827,8 @@ impl CheckCommand {
             exit_zero: self.exit_zero,
             files: self.files,
             ignore_noqa: self.ignore_noqa,
-            no_cache: self.no_cache,
+            // A plugin's behavior can change independently of Ruff's cache key.
+            no_cache: self.no_cache || !self.plugins.is_empty(),
             output_file: self.output_file,
             show_files: self.show_files,
             show_settings: self.show_settings,
@@ -860,7 +868,8 @@ impl CheckCommand {
             ..ExplicitConfigOverrides::default()
         };
 
-        let config_args = ConfigArguments::from_cli_arguments(global_options, cli_overrides)?;
+        let mut config_args = ConfigArguments::from_cli_arguments(global_options, cli_overrides)?;
+        config_args.plugins = self.plugins;
         Ok((check_arguments, config_args))
     }
 }

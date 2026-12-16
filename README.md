@@ -1,6 +1,51 @@
+# ruffp — Ruff with plugins
+
+`ruffp` is an independent MIT-licensed fork of [Ruff](https://github.com/astral-sh/ruff).
+We need project-specific Rust checkers today, so we release `ruffp` in parallel with Ruff.
+We'd prefer Ruff's maintainers to take ownership of plugin support. Once Ruff supports these
+checkers, we'd like to help users migrate back and delete this fork.
+
+Install the fork alongside Ruff. Its executable is named `ruffp`.
+
+```sh
+python -m pip install ruffp
+ruffp check --plugin ./my-checker src/
+```
+
+Only run checkers you trust. Each `--plugin` path runs an executable with your permissions.
+Repeat the flag for multiple checkers. Project configuration cannot enable an executable.
+Without the flag, the usual Ruff commands work as before.
+
+## Try the Rust example
+
+From a checkout of [this fork](https://github.com/doradsoft/ruff), build the example and
+feed it Python source. On Windows, append `.exe` to the checker path.
+
+```sh
+cargo build -p ruffp_plugin --example no_assert
+echo "assert ready" | ruffp check --plugin ./target/debug/examples/no_assert -
+```
+
+The example reports `DEMO001` on the assertion. Read the
+[checker guide](https://github.com/doradsoft/ruff/blob/main/crates/ruffp_plugin/README.md)
+to create a checker with Ruff's Rust parser. Report fork issues to
+[DoradSoft](https://github.com/doradsoft/ruff/issues).
+
+## Release policy
+
+A daily job checks for stable Ruff releases. It tests the merged code before updating
+`main` and stops on conflicts or failed tests. Each change to `main` runs CI and builds
+wheels for PyPI. Versions use Ruff's release number plus a `.postN` suffix for the fork.
+`ruffp --version` reports the underlying Ruff version.
+
+<!-- End ruffp -->
+
+The following sections are the upstream Ruff README. Their installation instructions
+refer to upstream Ruff.
+
 <!-- Begin section: Overview -->
 
-# Ruff
+## Ruff
 
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![image](https://img.shields.io/pypi/v/ruff.svg)](https://pypi.python.org/pypi/ruff)
