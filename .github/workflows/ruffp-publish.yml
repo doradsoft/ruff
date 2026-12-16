@@ -34,6 +34,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python crates/ruffp/prepare.py "${{ github.run_number }}"
+      - run: cargo build --locked -p ruffp_plugin --example no_assert
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0

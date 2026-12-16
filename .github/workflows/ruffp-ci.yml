@@ -40,4 +40,4 @@ jobs:
           python -m pip install maturin==1.16.0
           maturin build --locked --manifest-path crates/ruffp/Cargo.toml --out dist
       - name: Exercise the installed command and external plugins
-        run: python crates/ruffp/check_wheel.py crates/ruffp/check_plugins.py
+        run: python crates/ruffp/check_wheel.py

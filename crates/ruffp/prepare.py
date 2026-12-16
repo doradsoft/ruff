@@ -17,6 +17,9 @@ root = here.parents[1]
 upstream = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"][
     "version"
 ]
+manifest = tomllib.loads((root / "crates/ruff/Cargo.toml").read_text("utf-8"))
+if manifest["package"]["version"] != upstream:
+    raise ValueError("Ruff's Python and Rust release versions disagree")
 version = f"{upstream}.post{int(sys.argv[1])}"
 template = (here / "pyproject.toml.in").read_text("utf-8")
 (here / "pyproject.toml").write_text(template.replace("0.0.0", version), "utf-8")
