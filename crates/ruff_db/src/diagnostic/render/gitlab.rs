@@ -99,11 +99,7 @@ impl Serialize for SerializedMessages<'_> {
             *last = message_fingerprint;
 
             let description = diagnostic.concise_message();
-            let check_name = if self.config.preview && !self.config.prefer_rule_codes {
-                diagnostic.id().as_str()
-            } else {
-                diagnostic.secondary_code_or_id()
-            };
+            let check_name = self.config.rule_label(diagnostic);
             let severity = match diagnostic.severity() {
                 Severity::Hint | Severity::Info => "info",
                 Severity::Warning => "minor",

@@ -1101,6 +1101,9 @@ pub enum DiagnosticId {
 }
 
 impl DiagnosticId {
+    /// External checks share a category. Their secondary code identifies the individual rule.
+    pub const PLUGIN: Self = Self::lint("plugin");
+
     /// Creates a new `DiagnosticId` for a lint with the given name.
     pub const fn lint(name: &'static str) -> Self {
         Self::Lint(LintName::of(name))
@@ -1462,6 +1465,19 @@ pub struct DisplayDiagnosticConfig {
 }
 
 impl DisplayDiagnosticConfig {
+    /// Plugin rules only supply a code, even when preview prefers names for built-in rules.
+    fn use_rule_name(&self, diagnostic: &Diagnostic) -> bool {
+        self.preview && !self.prefer_rule_codes && diagnostic.id() != DiagnosticId::PLUGIN
+    }
+
+    fn rule_label<'a>(&self, diagnostic: &'a Diagnostic) -> &'a str {
+        if self.use_rule_name(diagnostic) {
+            diagnostic.name()
+        } else {
+            diagnostic.secondary_code_or_id()
+        }
+    }
+
     pub fn new(program: &'static str) -> DisplayDiagnosticConfig {
         DisplayDiagnosticConfig {
             program,

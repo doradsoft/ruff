@@ -42,11 +42,7 @@ impl Renderer for PylintRenderer<'_> {
                 (file.relative_path(self.resolver).to_string_lossy(), row)
             });
 
-            let code = if self.config.preview && !self.config.prefer_rule_codes {
-                diagnostic.id().as_str()
-            } else {
-                diagnostic.secondary_code_or_id()
-            };
+            let code = self.config.rule_label(diagnostic);
 
             let row = row.unwrap_or_default();
 

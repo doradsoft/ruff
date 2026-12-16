@@ -15,6 +15,10 @@ jobs:
 
   wheels:
     if: github.repository == 'doradsoft/ruff' && github.ref == 'refs/heads/main'
+    # Queue successive releases before requesting a scarce hosted runner.
+    concurrency:
+      group: ruffp-wheel-${{ matrix.os }}
+      queue: max
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +26,6 @@ jobs:
           - ubuntu-latest
           - ubuntu-24.04-arm
           - windows-latest
-          - macos-latest
           - macos-15-intel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -34,11 +37,17 @@ jobs:
         with:
           python-version: "3.13"
       - run: python crates/ruffp/prepare.py "${{ github.run_number }}"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.os == 'macOS'
+        with:
+          key: universal2
       - run: cargo build --locked -p ruffp_plugin --example no_assert
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0
           manylinux: "2_17"
+          # Both Mac architectures can ship even when hosted Arm runners are at capacity.
+          target: ${{ runner.os == 'macOS' && 'universal2-apple-darwin' || '' }}
           args: --release --locked --manifest-path crates/ruffp/Cargo.toml --out dist --compatibility pypi
       - run: python crates/ruffp/check_wheel.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

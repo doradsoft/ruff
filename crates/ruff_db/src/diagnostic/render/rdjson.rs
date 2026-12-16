@@ -87,11 +87,7 @@ fn diagnostic_to_rdjson<'a>(
         message: diagnostic.concise_message(),
         location,
         code: RdjsonCode {
-            value: if config.preview && !config.prefer_rule_codes {
-                diagnostic.id().as_str()
-            } else {
-                diagnostic.secondary_code_or_id()
-            },
+            value: config.rule_label(diagnostic),
             url: diagnostic.documentation_url(),
         },
         suggestions: rdjson_suggestions(
