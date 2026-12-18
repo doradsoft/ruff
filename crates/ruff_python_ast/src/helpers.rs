@@ -478,22 +478,15 @@ fn any_over_pattern(pattern: &Pattern, func: &mut dyn FnMut(&Expr) -> bool) -> b
         }) => patterns
             .iter()
             .any(|pattern| any_over_pattern(pattern, &mut *func)),
-        Pattern::MatchMapping(ast::PatternMatchMapping { keys, patterns, .. }) => {
-            keys.iter().any(|key| any_over_expr(key, &mut *func))
-                || patterns
-                    .iter()
-                    .any(|pattern| any_over_pattern(pattern, &mut *func))
-        }
+        Pattern::MatchMapping(mapping) => mapping.key_pattern_pairs().any(|(key, pattern)| {
+            any_over_expr(key, &mut *func) || any_over_pattern(pattern, &mut *func)
+        }),
         Pattern::MatchClass(ast::PatternMatchClass { cls, arguments, .. }) => {
             any_over_expr(cls, &mut *func)
                 || arguments
-                    .patterns
+                    .items
                     .iter()
-                    .any(|pattern| any_over_pattern(pattern, &mut *func))
-                || arguments
-                    .keywords
-                    .iter()
-                    .any(|keyword| any_over_pattern(&keyword.pattern, &mut *func))
+                    .any(|item| any_over_pattern(item.pattern(), &mut *func))
         }
         Pattern::MatchStar(_) => false,
         Pattern::MatchAs(ast::PatternMatchAs { pattern, .. }) => pattern

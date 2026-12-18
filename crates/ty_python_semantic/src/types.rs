@@ -59,8 +59,8 @@ pub(crate) use self::match_pattern::{
     starred_sequence_pattern_type, typed_dict_matches_class_pattern,
 };
 pub(crate) use self::relation_error::{ErrorContext, ErrorContextTree, ParameterDescription};
+use self::set_theoretic::IntersectionElements;
 use self::set_theoretic::KnownUnion;
-use self::set_theoretic::NegativeIntersectionElements;
 pub(crate) use self::set_theoretic::builder::{
     IntersectionBuilder, UnionAccumulator, UnionBuilder,
 };
@@ -94,7 +94,8 @@ use crate::types::function::{
     FunctionType, KnownFunction, OverloadLiteral,
 };
 pub(crate) use crate::types::generics::GenericContext;
-use crate::types::generics::{ApplySpecialization, Specialization, bind_typevar};
+pub use crate::types::generics::Specialization;
+use crate::types::generics::{ApplySpecialization, bind_typevar};
 use crate::types::infer::{InferenceFlags, MethodCall};
 use crate::types::known_instance::{InternedConstraintSet, InternedType, SentinelInstance};
 pub use crate::types::method::{BoundMethodType, KnownBoundMethodType, WrapperDescriptorKind};
@@ -745,7 +746,10 @@ impl<'env, 'db> ApplyTypeMappingVisitor<'env, 'db> {
     ) -> bool {
         self.materialization_equivalence()
             .visit(db, (left, right), || {
-                left.is_equivalent_to_with_materialization_visitor(db, right, self)
+                // Equivalence is symmetric, but empirically it's faster to check the top
+                // materialization (`right`) against the original type (`left`) first, since we
+                // can short-circuit the reverse check, which may walk deeply nested type arguments.
+                right.is_equivalent_to_with_materialization_visitor(db, left, self)
             })
     }
 
@@ -2983,15 +2987,6 @@ impl<'db> Type<'db> {
         self.is_dynamic() && !self.is_divergent()
     }
 
-    /// Wraps `self` in `types.CoroutineType[Any, Any, T]`, where `T` is `self`.
-    fn wrap_in_coroutine(self, db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> Self {
-        KnownClass::CoroutineType.to_specialized_instance(
-            db,
-            env,
-            &[Self::any(), Self::any(), self],
-        )
-    }
-
     /// Returns `Some(R)` if `self` is `types.CoroutineType[Y, S, R]`, otherwise `None`.
     ///
     /// This reads the type argument directly. Use [`Self::try_await`] to determine the
@@ -3007,16 +3002,42 @@ impl<'db> Type<'db> {
         Some(*result)
     }
 
-    /// Returns `true` if this type is an coroutine that should be awaited before being discarded.
+    /// Returns whether discarding a value of this type should trigger `unused-coroutine`.
     ///
-    /// Currently checks for instances of `types.CoroutineType` (returned by `async def` calls).
-    /// Unions are considered coroutines only if *every* element is a coroutine.
-    /// Intersections are considered awaitable if any positive element is a coroutine.
+    /// Checking the MRO catches explicit subclasses of `Coroutine`, such as the
+    /// [request context manager] returned by [`aiohttp.ClientSession.post()`].
+    /// Explicit inheritance signals that the author intends the object to be used
+    /// as a coroutine, though the ABC doesn't dictate when the work starts.
+    /// Checking structural conformance on every expression statement slows down
+    /// call-heavy code without finding more cases in the projects we checked.
+    ///
+    /// [request context manager]: https://github.com/aio-libs/aiohttp/blob/719cbefb370bcee89449d55680969edf23a10931/aiohttp/client.py#L1545-L1582
+    /// [`aiohttp.ClientSession.post()`]: https://github.com/aio-libs/aiohttp/blob/719cbefb370bcee89449d55680969edf23a10931/aiohttp/client.py#L1406-L1412
     fn is_coroutine(self, db: &'db dyn Db) -> bool {
-        match self {
-            Type::NominalInstance(instance) => {
-                matches!(instance.known_class(db), Some(KnownClass::CoroutineType))
+        let is_coroutine_class = |class: ClassType<'db>| {
+            // Type arguments don't affect which classes appear in the MRO.
+            let class = class.class_literal(db);
+            // Avoid walking the MRO for common results like `str` and `None`.
+            // Third-party classes can have different bases across package versions.
+            if let Some(known) = class.known(db)
+                && !known.is_third_party()
+            {
+                return matches!(known, KnownClass::CoroutineType | KnownClass::Coroutine);
             }
+            class
+                .iter_mro(db)
+                .skip(1)
+                .filter_map(ClassBase::into_class)
+                .any(|base| base.is_known(db, KnownClass::Coroutine))
+        };
+
+        match self.resolve_type_alias(db) {
+            Type::NominalInstance(instance) => {
+                instance.ordinary_class(db).is_some_and(is_coroutine_class)
+            }
+            Type::ProtocolInstance(protocol) => protocol
+                .class_origin(db)
+                .is_some_and(|class| is_coroutine_class(*class)),
             Type::Union(union) => {
                 let elements = union.elements(db);
                 // Guard against empty unions (`Never`), since `all()` on an empty
@@ -3053,7 +3074,7 @@ impl<'db> Type<'db> {
     }
 
     /// If the type is a specialized instance of the given `KnownClass`, returns the specialization.
-    fn known_specialization(
+    pub fn known_specialization(
         &self,
         db: &'db dyn Db,
         env: &ProgramEnvironment<'db>,
@@ -3569,11 +3590,15 @@ impl<'db> Type<'db> {
         }
     }
 
-    pub(crate) fn as_enum_literal(self) -> Option<EnumLiteralType<'db>> {
+    pub(crate) const fn as_enum_literal(self) -> Option<EnumLiteralType<'db>> {
         match self {
             Type::LiteralValue(literal) => literal.as_enum(),
             _ => None,
         }
+    }
+
+    const fn is_enum_literal(&self) -> bool {
+        self.as_enum_literal().is_some()
     }
 
     #[cfg(test)]
@@ -3717,8 +3742,8 @@ impl<'db> Type<'db> {
             | Type::WrapperDescriptor(_)
             | Type::BoundMethod(_) => Type::Intersection(IntersectionType::new(
                 db,
-                FxOrderSet::default(),
-                NegativeIntersectionElements::Single(*self),
+                IntersectionElements::default(),
+                IntersectionElements::from_iter([*self]),
             )),
 
             Type::TypeAlias(_)
@@ -5093,6 +5118,46 @@ impl<'db> Type<'db> {
         ) -> Option<PlaceAndQualifiers<'db>> {
             let env = ProgramEnvironment::from_program(key.program(db));
             Some(lookup(db, &env, key.metaclass(db), key.name(db)))
+        }
+
+        /// Collects possible instance attributes of `type`, including those inherited
+        /// from a custom typeshed. An incomplete MRO cannot rule out any names.
+        #[salsa::tracked(
+            returns(as_ref),
+            cycle_initial=|_, _, _, _| None,
+            heap_size=ruff_memory_usage::heap_size
+        )]
+        fn type_instance_member_names<'db>(
+            db: &'db dyn Db,
+            metaclass: StaticClassLiteral<'db>,
+        ) -> Option<FxHashSet<Name>> {
+            let mut names = FxHashSet::default();
+            for base in metaclass.iter_mro(db, None) {
+                let class = base.into_class()?.static_class_literal(db)?;
+                names.extend(
+                    place_table(db, class.body_scope(db))
+                        .symbols()
+                        .map(|symbol| symbol.name().clone()),
+                );
+                names.extend(
+                    class
+                        .implicit_attribute_definition_names(db)
+                        .iter()
+                        .cloned(),
+                );
+            }
+            names.shrink_to_fit();
+            Some(names)
+        }
+
+        // Most classes share `type` as their metaclass. Avoid interning a key for
+        // every distinct attribute name looked up on those classes.
+        if let Type::ClassLiteral(ClassLiteral::Static(metaclass)) = self
+            && metaclass.is_known(db, KnownClass::Type)
+            && let Some(names) = type_instance_member_names(db, metaclass)
+            && !names.contains(name)
+        {
+            return PlaceAndQualifiers::unbound();
         }
 
         // The raw storage lookup has no policy. Descriptor precedence is applied by the caller.
@@ -7384,31 +7449,50 @@ impl<'db> Type<'db> {
         db: &'db dyn Db,
         env: &ProgramEnvironment<'db>,
     ) -> Option<(Type<'db>, Type<'db>)> {
-        let key_ty = match self
-            .member_lookup_with_policy(db, env, "keys", MemberLookupPolicy::NO_INSTANCE_FALLBACK)
-            .place
-        {
-            Place::Defined(DefinedPlace {
-                ty: keys_method,
-                definedness: Definedness::AlwaysDefined,
-                ..
-            }) => keys_method
-                .try_call(db, env, &CallArguments::none())
-                .ok()
-                .and_then(|bindings| {
-                    Some(
-                        bindings
-                            .return_type(db, env)
-                            .try_iterate(db, env)
-                            .ok()?
-                            .homogeneous_element_type(db, env),
-                    )
-                })?,
+        match self.expand_top_level_aliases(db, env) {
+            // An unknown key can make the `TypedDict.__getitem__` overloads ambiguous,
+            // even when we know all possible value types.
+            Type::TypedDict(td) => Some((td.key_type(db, env), td.value_type(db, env))),
+            Type::Union(union) => {
+                let mut keys = UnionBuilder::new(db, env);
+                let mut values = UnionBuilder::new(db, env);
+                for element in union.elements(db) {
+                    let (key, value) = element.unpack_keys_and_items(db, env)?;
+                    keys.add_in_place(key);
+                    values.add_in_place(value);
+                }
+                Some((keys.build(), values.build()))
+            }
+            _ => {
+                let policy = MemberLookupPolicy::NO_INSTANCE_FALLBACK;
+                let Place::Defined(DefinedPlace {
+                    ty: keys_method,
+                    definedness: Definedness::AlwaysDefined,
+                    ..
+                }) = self
+                    .member_lookup_with_policy(db, env, "keys", policy)
+                    .place
+                else {
+                    return None;
+                };
 
-            _ => return None,
-        };
+                let keys = keys_method
+                    .try_call(db, env, &CallArguments::none())
+                    .ok()?
+                    .return_type(db, env);
+                // If `keys()` never returns, this alternative contributes neither keys nor values.
+                // TODO: Should iterating over `Never` always yield `Never` instead of `Unknown`?
+                if keys.resolve_type_alias(db).is_never() {
+                    return Some((Type::Never, Type::Never));
+                }
 
-        Some((key_ty, self.unpacked_value_type(db, env, None)))
+                let key_ty = keys
+                    .try_iterate(db, env)
+                    .ok()?
+                    .homogeneous_element_type(db, env);
+                Some((key_ty, self.unpacked_value_type(db, env, None)))
+            }
+        }
     }
 
     /// Returns a [`Bindings`] that can be used to analyze a call to this type. You must call

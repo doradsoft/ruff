@@ -856,6 +856,47 @@ info: Type variable defined here
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
+## Constrained callback factories
+
+Binding `1` requires the callback returned by `factory` to accept `int`, so at least one argument to
+`factory` must be an `int`.
+
+```pyi
+from typing import Callable, ParamSpec, TypeVar
+
+P = ParamSpec("P")
+T = TypeVar("T", int, str)
+U = TypeVar("U", int, str, bytes)
+
+def factory(x: U, y: T) -> Callable[[U | T], None]: ...
+def bind(f: Callable[P, Callable[[T], None]], item: T) -> Callable[P, None]: ...
+def bind_with_bytes(f: Callable[P, Callable[[U], None]], item: U) -> Callable[P, None]: ...
+
+bind(factory, 1)("a", 1)  # ok
+# TODO: Some constraint orders still allow two strings.
+bind_with_bytes(factory, 1)("a", "b")  # error: [invalid-argument-type]
+```
+
+## Constrained callback results with a literal union
+
+Even when several choices match, the result should be assignable to their union.
+
+```pyi
+from typing import Any, Callable, Literal, ParamSpec, TypeVar
+
+Pair = tuple[int, Literal[0, 1, 2, 3, 4, 5, 6, 7]]
+T = TypeVar("T", str, int, Pair)
+P = ParamSpec("P")
+A = TypeVar("A")
+B = TypeVar("B")
+C = TypeVar("C")
+
+def pick(f: Callable[P, Callable[[T], None]]) -> Callable[P, T]: ...
+def factory(x: A | B | C) -> Callable[[tuple[Any, A | B | C] | str | int], None]: ...
+
+result: str | int | Pair = pick(factory)("x")  # ok
+```
+
 ## Constraint diagnostics across modules
 
 The diagnostic points to the parameter and type variable in the module where they are declared. It
@@ -7150,6 +7191,62 @@ class BoundedSetter(Base):
 
     @value.setter
     def value(self, value: I) -> None: ...  # error: [incompatible-property-override]
+```
+
+## Type variables in instance attributes
+
+Even though `Record` matches `Base`, matching its inferred `value` attribute against `HasValue` also
+constrains `T`.
+
+```py
+from typing import Protocol, TypeVar
+from typing_extensions import TypeAliasType
+
+T = TypeVar("T")
+
+class HasValue(Protocol):
+    @property
+    def value(self) -> int: ...
+
+class Base: ...
+
+Source = TypeAliasType("Source", Base | HasValue | list["Source"])
+
+class Record(Base):
+    def update(self, source: Source, value: T | None = None) -> T | None:
+        if value is not None:
+            self.value = value
+        return value
+
+reveal_type(Record().update(Record()))  # revealed: int | None
+```
+
+## Enum literals as protocol arguments
+
+`Color.RED` satisfies `Red`, but its fallback type `Color` has a less precise name. Inference
+therefore uses error recovery and preserves the literal type of `item`.
+
+```py
+from enum import Enum
+from typing import Literal, Protocol, TypeVar
+
+T = TypeVar("T")
+
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+
+class Red(Protocol):
+    @property
+    def name(self) -> Literal["RED"]: ...
+
+def collect(item: T, color: Red) -> list[T]:
+    return [item]
+
+def check(red: Red):
+    reveal_type(collect(42, red))  # revealed: list[int]
+    reveal_type(collect(42, Color.RED))  # revealed: list[Literal[42]]
+    collect(42, Color.BLUE)  # error: [invalid-argument-type]
 ```
 
 ## Recursive calls preserve captured type variables

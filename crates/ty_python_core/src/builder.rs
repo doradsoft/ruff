@@ -294,6 +294,7 @@ pub(super) struct SemanticIndexBuilder<'db, 'ast> {
     use_def_maps: UseDefMaps<'db>,
     scopes_by_node: FxHashMap<NodeWithScopeKey, FileScopeId>,
     expressions_by_node: FxHashMap<ExpressionNodeKey, Expression<'db>>,
+    match_patterns_by_subject: FxHashMap<ExpressionNodeKey, PatternPredicate<'db>>,
     unpacks_by_target: FxHashMap<ExpressionNodeKey, Unpack<'db>>,
     condition_flow_snapshots_by_node: FxHashMap<ExpressionNodeKey, ConditionFlowSnapshots>,
     statements_by_node: FxHashMap<StatementNodeKey, Statement<'db>>,
@@ -305,10 +306,10 @@ pub(super) struct SemanticIndexBuilder<'db, 'ast> {
     collections_by_use: FxHashMap<ExpressionNodeKey, Definition<'db>>,
     // A map from a collection initializer definition to statements containing a constraining use.
     uses_by_collection: FxHashMap<Definition<'db>, Vec<(Statement<'db>, ExpressionNodeKey)>>,
-    /// Hashset of all [`FileScopeId`]s that correspond to [generator functions].
+    /// The `yield` and `yield from` expressions in each [generator function].
     ///
-    /// [generator functions]: https://docs.python.org/3/glossary.html#term-generator
-    generator_functions: FxHashSet<FileScopeId>,
+    /// [generator function]: https://docs.python.org/3/glossary.html#term-generator
+    yield_expressions: FxHashMap<FileScopeId, Vec<AstNodeRef<ast::Expr>>>,
     /// Hashset of all [`FileScopeId`]s that correspond to asynchronous comprehensions.
     async_comprehensions: FxHashSet<FileScopeId>,
     /// Node indices of syntactic annotation roots.
@@ -360,6 +361,7 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
 
             scopes_by_node: FxHashMap::default(),
             expressions_by_node: FxHashMap::default(),
+            match_patterns_by_subject: FxHashMap::default(),
             unpacks_by_target: FxHashMap::default(),
             condition_flow_snapshots_by_node: FxHashMap::default(),
             statements_by_node: FxHashMap::default(),
@@ -369,7 +371,7 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
 
             seen_submodule_imports: FxHashSet::default(),
             imported_modules: FxHashSet::default(),
-            generator_functions: FxHashSet::default(),
+            yield_expressions: FxHashMap::default(),
             async_comprehensions: FxHashSet::default(),
             annotations: Vec::new(),
 
@@ -809,7 +811,11 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
         let Some(snapshots) = self.lazy_snapshots.get(name) else {
             return;
         };
-        for &(key, snapshot_id) in snapshots {
+        // Scope IDs are assigned on entry, and snapshots are appended on exit. While
+        // the current scope is open, snapshots from its descendants form a suffix.
+        // Earlier snapshots can't see a binding in this scope.
+        let start = snapshots.partition_point(|(key, _)| key.nested_scope < current_scope);
+        for &(key, snapshot_id) in &snapshots[start..] {
             // A binding between the snapshot and this scope shadows the reassignment.
             let first_binding =
                 self.visible_ancestor_scopes(key.enclosing_scope)
@@ -2713,21 +2719,20 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
             | ast::Pattern::MatchOr(ast::PatternMatchOr { patterns, .. }) => {
                 patterns.iter().any(Self::pattern_has_bindings)
             }
+            // A trailing `**name` binds even if none of the nested patterns do.
             ast::Pattern::MatchMapping(pattern) => {
-                pattern.rest.is_some() || pattern.patterns.iter().any(Self::pattern_has_bindings)
+                pattern.items.iter().rev().any(|item| match item {
+                    ast::MappingPatternItem::KeyPatternPair { pattern, .. } => {
+                        Self::pattern_has_bindings(pattern)
+                    }
+                    ast::MappingPatternItem::Rest(_) => true,
+                })
             }
             ast::Pattern::MatchClass(pattern) => pattern
                 .arguments
-                .patterns
+                .items
                 .iter()
-                .chain(
-                    pattern
-                        .arguments
-                        .keywords
-                        .iter()
-                        .map(|keyword| &keyword.pattern),
-                )
-                .any(Self::pattern_has_bindings),
+                .any(|item| Self::pattern_has_bindings(item.pattern())),
             ast::Pattern::MatchStar(pattern) => pattern.name.is_some(),
             ast::Pattern::MatchAs(pattern) => {
                 pattern.name.is_some()
@@ -2766,39 +2771,53 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
             }
             ast::Pattern::MatchClass(pattern) => {
                 let cls = self.add_standalone_expression(&pattern.cls);
-
+                // Count even misplaced positional patterns so neither buffer needs
+                // to shrink when converted to a boxed slice.
+                let arguments = &pattern.arguments;
+                let positional_count = arguments.iter_positionals().count();
+                let mut positional = Vec::with_capacity(positional_count);
+                let mut keywords = Vec::with_capacity(arguments.items.len() - positional_count);
+                for item in &arguments.items {
+                    match item {
+                        ast::PatternOrKeyword::Pattern(pattern) => {
+                            positional.push(self.predicate_kind(pattern));
+                        }
+                        ast::PatternOrKeyword::Keyword(keyword) => {
+                            keywords.push(ClassPatternKeywordPredicateKind {
+                                attr: keyword.attr.id.clone(),
+                                pattern: self.predicate_kind(&keyword.pattern),
+                            });
+                        }
+                    }
+                }
                 PatternPredicateKind::Class(ClassPatternPredicateKind {
                     class: cls,
-                    positional: pattern
-                        .arguments
-                        .patterns
-                        .iter()
-                        .map(|pattern| self.predicate_kind(pattern))
-                        .collect(),
-                    keywords: pattern
-                        .arguments
-                        .keywords
-                        .iter()
-                        .map(|keyword| ClassPatternKeywordPredicateKind {
-                            attr: keyword.attr.id.clone(),
-                            pattern: self.predicate_kind(&keyword.pattern),
-                        })
-                        .collect(),
+                    positional: positional.into_boxed_slice(),
+                    keywords: keywords.into_boxed_slice(),
                 })
             }
             ast::Pattern::MatchMapping(pattern) => {
+                // A final `**name` is stored separately. Exclude it so converting to a
+                // boxed slice doesn't have to shrink the buffer for a valid pattern.
+                let capacity = pattern.items.len() - usize::from(pattern.rest().is_some());
+                let mut entries = Vec::with_capacity(capacity);
+                let mut rest = None;
+                for item in &pattern.items {
+                    match item {
+                        ast::MappingPatternItem::KeyPatternPair { key, pattern } => {
+                            entries.push(MappingPatternEntryPredicateKind {
+                                key: self.add_standalone_expression(key),
+                                pattern: self.predicate_kind(pattern),
+                            });
+                        }
+                        ast::MappingPatternItem::Rest(name) => rest = Some(name),
+                    }
+                }
+
                 // Retain keyed entries for subject-aware exhaustiveness analysis.
                 PatternPredicateKind::Mapping(MappingPatternPredicateKind {
-                    entries: pattern
-                        .keys
-                        .iter()
-                        .zip(&pattern.patterns)
-                        .map(|(key, pattern)| MappingPatternEntryPredicateKind {
-                            key: self.add_standalone_expression(key),
-                            pattern: self.predicate_kind(pattern),
-                        })
-                        .collect(),
-                    rest: pattern.rest.as_ref().map(|name| name.id.clone()),
+                    entries: entries.into_boxed_slice(),
+                    rest: rest.map(|name| name.id.clone()),
                 })
             }
             ast::Pattern::MatchSequence(pattern) => {
@@ -2838,6 +2857,8 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
         pattern: &ast::Pattern,
         guard: Option<&ast::Expr>,
         previous_pattern: Option<PatternPredicate<'db>>,
+        binding_checkpoint: Option<PatternPredicate<'db>>,
+        reachability_checkpoint: Option<PatternPredicate<'db>>,
     ) -> PatternPredicate<'db> {
         // This is called for the top-level pattern of each match arm. We need to create a
         // standalone expression for each arm of a match statement, since they can introduce
@@ -2861,7 +2882,9 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
             subject,
             kind,
             guard,
-            previous_pattern.map(Box::new),
+            previous_pattern,
+            binding_checkpoint,
+            reachability_checkpoint,
         )
     }
 
@@ -3481,6 +3504,7 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
             scopes: self.scopes.into(),
             prefetching_completed: AtomicBool::new(false),
             expressions_by_node: self.expressions_by_node,
+            match_patterns_by_subject: FrozenMap::from(self.match_patterns_by_subject),
             unpacks_by_target: FrozenMap::from(self.unpacks_by_target),
             statements_by_node: self.statements_by_node,
             scope_ids_by_scope: self.scope_ids_by_scope.into(),
@@ -3494,7 +3518,12 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
             has_future_annotations: self.has_future_annotations,
             enclosing_snapshots,
             semantic_syntax_errors,
-            generator_functions: FrozenSet::from(self.generator_functions),
+            yield_expressions: FrozenMap::from_entries(
+                self.yield_expressions
+                    .into_iter()
+                    .map(|(scope, yields)| (scope, yields.into_boxed_slice()))
+                    .collect(),
+            ),
             async_comprehensions: FrozenSet::from(self.async_comprehensions),
             annotations: self.annotations.into_boxed_slice(),
             narrowing_alias_predicates: FrozenMap::from(self.alias_predicates),
@@ -3558,6 +3587,11 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                     place_id
                 } else {
                     let mut place = PlaceExpr::try_from_expr(expr);
+                    if ctx.is_del()
+                        && let Some(PlaceExpr::Member(member)) = &mut place
+                    {
+                        member.mark_deleted();
+                    }
                     if let Some(PlaceExpr::Member(member)) = &mut place
                         && member.is_instance_attribute_candidate()
                         && let Some(attribute) = expr.as_attribute_expr()
@@ -3763,7 +3797,10 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
             ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => {
                 let scope = self.current_scope();
                 if self.scopes[scope].kind() == ScopeKind::Function {
-                    self.generator_functions.insert(scope);
+                    self.yield_expressions
+                        .entry(scope)
+                        .or_default()
+                        .push(AstNodeRef::new(self.module, expr));
                 }
                 walk_expr(self, expr);
                 self.record_exception_checkpoint();
@@ -4700,7 +4737,7 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                     self.flow_restore(truthy);
                 }
                 let (predicate, predicate_id) = self.record_expression_narrowing_constraint(test);
-                self.record_reachability_constraint_id(predicate_id);
+                let initial_test = self.record_reachability_constraint_id(predicate_id);
 
                 self.visit_body(body);
                 let this_loop = self.pop_loop(outer_loop);
@@ -4724,21 +4761,28 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                     test,
                 ));
 
-                // We execute the `else` branch once the condition evaluates to false. This could
-                // happen without ever executing the body, if the condition is false the first time
-                // it's tested. Or it could happen if a _later_ evaluation of the condition yields
-                // false. So we merge in the pre-loop state here into the post-body state:
-                self.flow_merge(pre_loop);
-
-                // The `else` branch can only be reached if the loop condition *can* be false. To
-                // model this correctly, we need a second copy of the while condition constraint,
-                // since the first and later evaluations might produce different results. We would
-                // otherwise simplify `predicate AND ~predicate` to `False`.
+                // The loop can reach `else` either because the first test was false or because
+                // a later test was false after the body ran. Use distinct predicates so that
+                // entering the body and eventually leaving it aren't contradictory.
                 let later_predicate_id = self.current_use_def_map_mut().add_predicate(predicate);
-                let later_reachability_constraint = self
+                let later_test = self
                     .current_reachability_constraints_mut()
                     .add_atom(later_predicate_id);
-                self.record_negated_reachability_constraint(later_reachability_constraint);
+
+                if self.current_scope().is_global() {
+                    // Importers assume the module finished initializing. Knowing that the loop
+                    // exited doesn't tell them whether a name assigned in the body was ever
+                    // bound, so keep the zero-iteration path conditional on the first test.
+                    self.record_negated_reachability_constraint(later_test);
+                    let after_body = self.flow_restore(pre_loop);
+                    self.record_negated_reachability_constraint(initial_test);
+                    let no_iteration = self.flow_restore(after_body);
+                    self.flow_merge(no_iteration);
+                } else {
+                    // Merge before testing for loop exit to keep local reachability graphs small.
+                    self.flow_merge(pre_loop);
+                    self.record_negated_reachability_constraint(later_test);
+                }
 
                 self.record_negated_narrowing_constraint(predicate, predicate_id);
 
@@ -5019,19 +5063,14 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                     .is_some_and(|case| case.guard.is_none() && case.pattern.is_wildcard());
 
                 let mut post_case_snapshots = vec![];
-                let mut previous_pattern: Option<PatternPredicate<'_>> = None;
+                let mut predicates = MatchPredicateBuilder::new(subject_expr);
 
                 for (i, case) in cases.iter().enumerate() {
                     let is_catchall = has_catchall && i == cases.len() - 1;
                     // Keep pattern bindings on the successful path. A final catch-all
                     // serves as the base for the merge and has no unmatched path.
                     let no_case_matched = (!is_catchall).then(|| self.flow_snapshot());
-                    let match_pattern_predicate = self.create_pattern_predicate(
-                        subject_expr,
-                        &case.pattern,
-                        case.guard.as_deref(),
-                        previous_pattern,
-                    );
+                    let match_pattern_predicate = predicates.push(self, case);
                     self.current_match_case = Some(CurrentMatchCase::new(
                         &case.pattern,
                         match_pattern_predicate,
@@ -5052,7 +5091,6 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                             &sequence_subject_targets,
                             is_catchall,
                         );
-                    previous_pattern = Some(match_pattern_predicate);
                     let reachability_constraint =
                         self.record_reachability_constraint_id(match_narrowing_id);
 
@@ -5105,6 +5143,11 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                         debug_assert!(match_success_guard_failure.is_none());
                         debug_assert!(case.guard.is_none());
                     }
+                }
+
+                if let Some(last_pattern) = predicates.last() {
+                    self.match_patterns_by_subject
+                        .insert(ExpressionNodeKey::from(subject), last_pattern);
                 }
 
                 for post_clause_state in post_case_snapshots {
@@ -5746,33 +5789,11 @@ impl<'ast> Visitor<'ast> for SemanticIndexBuilder<'_, 'ast> {
             return;
         }
 
-        if let ast::Pattern::MatchStar(ast::PatternMatchStar {
-            name: Some(name),
-            range: _,
-            node_index: _,
-        }) = pattern
-        {
-            let symbol = self.add_symbol(name.id().clone());
-            let state = self.current_match_case.as_ref().unwrap();
-            self.add_definition(
-                symbol.into(),
-                MatchPatternDefinitionNodeRef {
-                    pattern: state.pattern,
-                    identifier: name,
-                    predicate: state.predicate,
-                },
-            );
-        }
-
         walk_pattern(self, pattern);
 
-        if let ast::Pattern::MatchAs(ast::PatternMatchAs {
-            name: Some(name), ..
-        })
-        | ast::Pattern::MatchMapping(ast::PatternMatchMapping {
-            rest: Some(name), ..
-        }) = pattern
-        {
+        // FIXME: Bind every `**rest` capture in a recovered mapping pattern.
+        // For `case {**first, **last}`, `capture_name()` returns only `last`.
+        if let Some(name) = pattern.capture_name() {
             let symbol = self.add_symbol(name.id().clone());
             let state = self.current_match_case.as_ref().unwrap();
             self.add_definition(
@@ -6075,6 +6096,107 @@ impl<'ast> CurrentStatement<'ast, '_> {
                 .is_some_and(|attr| std::ptr::eq(attr.value.as_ref(), expr)),
             _ => false,
         }
+    }
+}
+
+/// Groups the cases of a `match` so ty can narrow the subject without
+/// recursing through every case at once.
+///
+/// ```python
+/// match x:
+///     case 1: ...
+///     case 2: ...
+///     case 3: ...
+///     case 4: ...
+///     case 5: ...
+///     case 6: ...
+///     case rest: ...
+/// ```
+///
+/// If `x` is one of the integers 1 through 7, only 7 can reach `rest`.
+/// To infer that, ty needs the type left after `case 6`. Its checkpoint
+/// is `case 3`, so we cache the type left after `case 3` first. Then
+/// `case 4` can reuse it. We still apply all six patterns in order.
+///
+/// Each case starts a group of one unless the last two groups have the same
+/// size. Then it joins them. Here, `case 6` joins `[4]` and `[5]` to form
+/// `[4, 5, 6]`. The checkpoint is the last case of the preceding group,
+/// if there is one.
+struct MatchPredicateBuilder<'db> {
+    subject: Expression<'db>,
+    /// Each group forms a balanced tree. We store only its size and last case.
+    /// Sizes (1, 3, 7, 15, ...) decrease from left to right, except that
+    /// the last two can be equal.
+    trees: SmallVec<[(usize, PatternPredicate<'db>); 4]>,
+    /// Number of cases starting with the most recent capture, or all cases so far.
+    binding_span: usize,
+}
+
+impl<'db> MatchPredicateBuilder<'db> {
+    fn new(subject: Expression<'db>) -> Self {
+        Self {
+            subject,
+            trees: SmallVec::new(),
+            binding_span: 0,
+        }
+    }
+
+    fn last(&self) -> Option<PatternPredicate<'db>> {
+        self.trees.last().map(|(_, last)| *last)
+    }
+
+    /// Adds a case. Binding inference must visit the case before each capture.
+    ///
+    /// ```python
+    /// prev = 0
+    /// for x in values:
+    ///     match x:
+    ///         case 1 if prev is not None: ...
+    ///         case 2: ...
+    ///         case 3: ...
+    ///         case 4: ...
+    ///         case 5 as prev: ...
+    ///         case 6: ...
+    ///         case rest: ...
+    /// ```
+    ///
+    /// To infer `prev`, ty needs the type left after `case 4`. That depends
+    /// on the first guard, which can read `prev` from an earlier iteration.
+    ///
+    /// If binding inference jumped from `case 6` to `case 3`, ty could reach
+    /// the guard before asking for the type left after `case 4`. This can
+    /// change where Salsa detects the cycle and cause ty to miss that
+    /// `prev` is never `None`.
+    fn push(
+        &mut self,
+        builder: &mut SemanticIndexBuilder<'db, '_>,
+        case: &ast::MatchCase,
+    ) -> PatternPredicate<'db> {
+        let previous = self.last();
+        if SemanticIndexBuilder::pattern_has_bindings(&case.pattern) {
+            self.binding_span = 0;
+        }
+        self.binding_span += 1;
+
+        let (size, checkpoint) = match self.trees.as_slice() {
+            [prefix @ .., (left, _), (right, _)] if left == right => {
+                let size = left + right + 1;
+                let checkpoint = prefix.last().map(|(_, last)| *last);
+                self.trees.truncate(self.trees.len() - 2);
+                (size, checkpoint)
+            }
+            _ => (1, None),
+        };
+        let predicate = builder.create_pattern_predicate(
+            self.subject,
+            &case.pattern,
+            case.guard.as_deref(),
+            previous,
+            checkpoint.filter(|_| size <= self.binding_span),
+            checkpoint,
+        );
+        self.trees.push((size, predicate));
+        predicate
     }
 }
 
